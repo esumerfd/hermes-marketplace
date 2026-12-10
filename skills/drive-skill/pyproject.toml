@@ -1,0 +1,21 @@
+[project]
+name = "drive-skill"
+version = "0.2.0"
+description = "Google Drive artifact store skill for Hermes agents"
+requires-python = ">=3.12"
+dependencies = [
+    "google-api-python-client>=2.0",
+    "google-auth-httplib2>=0.2",
+    "google-auth-oauthlib>=1.0",
+]
+
+[project.optional-dependencies]
+mcp = ["mcp>=2.3"]
+dev = ["pytest>=9", "ruff", "mcp>=2.3"]
+
+[project.scripts]
+drive = "drive_skill.bin.cli:main"
+drive-mcp = "drive_skill.mcp_server:main"
+
+[tool.setuptools.packages.find]
+include = ["drive_skill*"]

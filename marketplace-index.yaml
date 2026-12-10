@@ -5,5 +5,22 @@
 # requires-python, dependencies, secret-requirements (NAMES ONLY, never
 # values), skill-dir, hash (sha256 of the skill directory contents).
 #
-# Entries are added when a skill is published (U-W3-b onward).
-skills: []
+# Entries are added when a skill is published. One entry per published
+# version; consumers resolve ranges against them (design-dynamic-skills.md §5.2).
+skills:
+  - name: drive-skill
+    version: 0.2.0
+    description: Google Drive artifact store — zone-scoped file operations
+    author: esumerfd
+    tags: [drive, google, artifacts, storage]
+    requires-python: ">=3.12"
+    dependencies:
+      - google-api-python-client>=2.0
+      - google-auth-httplib2>=0.2
+      - google-auth-oauthlib>=1.0
+    secret-requirements:            # NAMES ONLY, never values
+      - name: GOOGLE_DRIVE_TOKEN
+        description: Google Drive OAuth2 token JSON; proxy-injected at the egress proxy, refresh token lives in Bitwarden
+        format: json
+    skill-dir: skills/drive-skill
+    hash: sha256:6d09f95d9f8616c5bc78aa5ab0e3ec5b1bc5bf484c24d53dfc83d0a8ac2b5451

@@ -1,0 +1,32 @@
+{
+  "schema": 2,
+  "name": "drive-skill",
+  "version": "0.2.0",
+  "description": "Google Drive artifact store — zone-scoped file operations",
+  "requires": {
+    "skills": [],
+    "mcp-servers": [],
+    "secrets": [
+      {
+        "env_var": "GOOGLE_DRIVE_TOKEN",
+        "required": true,
+        "backend": "bitwarden",
+        "format": "json",
+        "delivery": "proxy-injected"
+      }
+    ],
+    "packages": {
+      "python": [
+        "google-api-python-client>=2.0",
+        "google-auth-httplib2>=0.2",
+        "google-auth-oauthlib>=1.0"
+      ]
+    },
+    "commands": [],
+    "plugins": []
+  },
+  "entry_points": {
+    "cli": "drive_skill.bin.cli:main",
+    "mcp": "drive_skill.mcp_server:main"
+  }
+}
