@@ -1,0 +1,9 @@
+# Marketplace discovery index. One entry per published skill version.
+#
+# Entry fields (design-hermes-agent-runtime.md §3.2, extended by
+# design-dynamic-agents.md §3): name, version, description, author, tags,
+# requires-python, dependencies, secret-requirements (NAMES ONLY, never
+# values), skill-dir, hash (sha256 of the skill directory contents).
+#
+# Entries are added when a skill is published (U-W3-b onward).
+skills: []
