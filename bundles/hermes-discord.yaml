@@ -1,0 +1,17 @@
+# Bundle: named root set + defaults for hermes-discord product sessions.
+# Design §4.4: the eds-machines product (products/hermes-discord) is the
+# control-plane packaging (secrets inventory, extra images, lifecycle) and
+# references this bundle by name; the bundle is the runtime manifest. The
+# two reference each other by name only — neither resolves the other.
+#
+# `hermes run --bundle hermes-discord` generates the session, resolves the
+# closure, pre-flights it, installs it, and delivers the T2 secrets to the
+# session at launch (hermes-sec fetch → container tmpfs, never disk).
+roots:
+  - name: discord-skill
+    version: ">=0.1.0"
+defaults:
+  resolution:
+    trust-min-level: trusted
+    secret-policy: full-closure
+eds-machine: hermes-discord

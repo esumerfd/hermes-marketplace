@@ -36,3 +36,22 @@ skills:
     trust: official                   # first-party fixture, esumerfd marketplace
     skill-dir: skills/resolve-demo
     hash: sha256:d73c4163ad7ac0feb31c314c3761c74914176616d35469e15e50595b0d3a3352
+
+  - name: discord-skill
+    version: 0.1.0
+    description: Discord gateway capability — T2 session-delivered secrets for the hermes-discord product
+    author: esumerfd
+    tags: [discord, gateway, t2]
+    trust: official                 # first-party, esumerfd marketplace (flagged for review)
+    secret-requirements:            # NAMES ONLY, never values
+      - name: DISCORD_BOT_TOKEN
+        description: Discord bot token; T2 session-delivered via hermes-sec (session tmpfs, never persisted)
+        format: text
+      - name: DISCORD_GUILD_ID
+        description: Discord server id; T2 session-delivered
+        format: text
+      - name: DISCORD_CHANNEL_IDS
+        description: Comma-separated channel allowlist; T2 session-delivered, optional
+        format: text
+    skill-dir: skills/discord-skill
+    hash: sha256:69012fec517ed6638d325f0ce1910e86032ac8fa1f54c5ce6de0ba492ea79577

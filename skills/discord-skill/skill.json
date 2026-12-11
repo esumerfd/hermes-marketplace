@@ -1,0 +1,36 @@
+{
+  "schema": 2,
+  "name": "discord-skill",
+  "version": "0.1.0",
+  "description": "Discord gateway capability — T2 session-delivered secrets for the hermes-discord product",
+  "requires": {
+    "skills": [],
+    "mcp-servers": [],
+    "secrets": [
+      {
+        "env_var": "DISCORD_BOT_TOKEN",
+        "required": true,
+        "backend": "bitwarden",
+        "format": "text",
+        "delivery": "session"
+      },
+      {
+        "env_var": "DISCORD_GUILD_ID",
+        "required": true,
+        "backend": "bitwarden",
+        "format": "text",
+        "delivery": "session"
+      },
+      {
+        "env_var": "DISCORD_CHANNEL_IDS",
+        "required": false,
+        "backend": "bitwarden",
+        "format": "text",
+        "delivery": "session"
+      }
+    ],
+    "packages": {},
+    "commands": [],
+    "plugins": []
+  }
+}
