@@ -3,7 +3,9 @@
 # Entry fields (design-hermes-agent-runtime.md §3.2, extended by
 # design-dynamic-agents.md §3): name, version, description, author, tags,
 # requires-python, dependencies, secret-requirements (NAMES ONLY, never
-# values), skill-dir, hash (sha256 of the skill directory contents).
+# values), skill-dir, hash (sha256 of the skill directory contents),
+# trust (builtin | official | trusted | community; an entry WITHOUT a trust
+# field ranks community — the resolver fails closed on untagged entries).
 #
 # Entries are added when a skill is published. One entry per published
 # version; consumers resolve ranges against them (design-dynamic-skills.md §5.2).
@@ -13,6 +15,7 @@ skills:
     description: Google Drive artifact store — zone-scoped file operations
     author: esumerfd
     tags: [drive, google, artifacts, storage]
+    trust: official                   # first-party skill, esumerfd marketplace
     requires-python: ">=3.12"
     dependencies:
       - google-api-python-client>=2.0
@@ -24,3 +27,12 @@ skills:
         format: json
     skill-dir: skills/drive-skill
     hash: sha256:6d09f95d9f8616c5bc78aa5ab0e3ec5b1bc5bf484c24d53dfc83d0a8ac2b5451
+
+  - name: resolve-demo
+    version: 1.0.0
+    description: Resolver proof fixture — hub-shaped skill depending on drive-skill via frontmatter projection
+    author: esumerfd
+    tags: [resolver, fixture]
+    trust: official                   # first-party fixture, esumerfd marketplace
+    skill-dir: skills/resolve-demo
+    hash: sha256:d73c4163ad7ac0feb31c314c3761c74914176616d35469e15e50595b0d3a3352
