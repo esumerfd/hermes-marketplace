@@ -1,0 +1,26 @@
+# Bundle: capability set for coordinator-spawned Drive workers
+# (plan-coordinator-drive.md, integrated per plan-dynamic-agents.md §7
+# additions). A worker gets drive-skill through RESOLUTION — zero
+# hand-enumerated skills or secrets.
+#
+# T1 delivery: the worker holds the same fake GOOGLE_DRIVE_TOKEN
+# placeholder as the hermes base container; iron-proxy injects the real
+# token per request (one credential, one proxy rule — rendered in
+# eds-machines products/egress-proxy). No T2 secrets: Drive is HTTP.
+#
+# Workspace-prefix enforcement is skill-layer only (design §7 invariant 8):
+# drive-skill zone rules + the workspace .RULES.md — the launcher never
+# enforces paths.
+#
+# Launch:  hermes-skill run --bundle coordinator-worker --prompt "<task>"
+#
+# The coordinator's worker manifest (plan-coordinator-drive.md, "Manifest
+# format") references this bundle instead of enumerating capabilities:
+#   "session": { "bundle": "coordinator-worker" }
+roots:
+  - name: drive-skill
+    version: ">=0.2.0"
+defaults:
+  resolution:
+    trust-min-level: trusted
+    secret-policy: full-closure
