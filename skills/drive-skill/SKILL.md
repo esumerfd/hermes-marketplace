@@ -1,7 +1,7 @@
 ---
 name: drive
 description: "Google Drive artifact store: upload, download, list, mkdir, delete, copy, move and search heavy artifacts (models, datasets, renders) in zone-scoped hermes-artifacts/ folders."
-version: 0.2.1
+version: 0.2.2
 author: esumerfd
 license: MIT
 platforms: [linux, macos]
@@ -25,7 +25,14 @@ Git, not here.
 same file is at the root of `hermes-artifacts/` on Drive.
 
 ```bash
-DRIVE="python ${HERMES_HOME:-$HOME/.hermes}/skills/productivity/drive/scripts/drive.py"
+# hermes-skill-cli installs this skill at a deterministic location:
+#   $HERMES_HOME/skills/marketplace/drive-skill   (see AGENTS.md at the
+#   marketplace root; never edit the installed copy in place).
+# FRAGILE: the marketplace/drive-skill subpath is hardcoded. If the installer's
+# category or the skill name changes, or the skill is installed elsewhere,
+# update DRIVE_SKILL below — nothing else in this file names a location.
+DRIVE_SKILL="${HERMES_HOME:-$HOME/.hermes}/skills/marketplace/drive-skill"
+DRIVE="python $DRIVE_SKILL/scripts/drive.py"
 ```
 
 Every command prints JSON on stdout. Exit codes: 0 ok, 1 error, 2 not found,
@@ -133,7 +140,9 @@ the coordinator instead of holding OAuth credentials.
 mcp_servers:
   drive:
     command: python
-    args: ["/opt/data/skills/productivity/drive/scripts/drive_mcp.py"]
+    # Path is the install location inside the container (/opt/data = $HERMES_HOME);
+    # see the DRIVE_SKILL note above for the matching host-side path.
+    args: ["/opt/data/skills/marketplace/drive-skill/scripts/drive_mcp.py"]
 ```
 
 ## Recording artifacts in Git

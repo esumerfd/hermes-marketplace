@@ -11,7 +11,7 @@
 # version; consumers resolve ranges against them (design-dynamic-skills.md §5.2).
 skills:
   - name: drive-skill
-    version: 0.2.1
+    version: 0.2.2
     description: Google Drive artifact store — zone-scoped file operations
     author: esumerfd
     tags: [drive, google, artifacts, storage]
@@ -26,7 +26,7 @@ skills:
         description: Google Drive OAuth2 token JSON; proxy-injected at the egress proxy, refresh token lives in Bitwarden
         format: json
     skill-dir: skills/drive-skill
-    hash: sha256:ae4a91ae3a8f3f2821aeb400c6868d9f4572031663181efcd11abb110fbf546a
+    hash: sha256:4a2eef88055381b4689b580c2ef4b58e037125ee36c89cc78fd4b03c0b66ef95
 
   - name: resolve-demo
     version: 1.0.0
