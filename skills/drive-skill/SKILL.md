@@ -1,7 +1,7 @@
 ---
 name: drive
 description: "Google Drive artifact store: upload, download, list, mkdir, delete, copy, move and search heavy artifacts (models, datasets, renders) in zone-scoped hermes-artifacts/ folders."
-version: 0.2.0
+version: 0.2.1
 author: esumerfd
 license: MIT
 platforms: [linux, macos]
@@ -39,8 +39,9 @@ $DRIVE list-zones     # every zone needs a folder_id
 ```
 
 - **Not authenticated:** load the `google-workspace` skill and complete its
-  OAuth setup with the `drive` service. This skill reuses
-  `$HERMES_HOME/google_token.json`; it has no login of its own.
+  OAuth setup with the `drive` service. This skill reuses the token reported
+  by `auth-status` (`token_path` field — not always the documented default
+  `$HERMES_HOME/google_token.json`); it has no login of its own.
 - **Zones unmapped:** ask the user (the orchestrator) to run `$DRIVE bootstrap`.
   Agents must not run `bootstrap`, `init-zone` or `init-project` themselves.
 
@@ -59,6 +60,15 @@ what the path is relative to and what is allowed.
 
 `configs/` is not reachable by agents. Paths that leave their zone (for example
 `--zone exports` with `wk-a/inputs/...`, or `..`) fail with exit code 13.
+
+## Browsing Drive outside the zones
+
+`drive.py` is zone-scoped — it cannot list the My Drive root or folders outside
+`hermes-artifacts/`. For read-only inspection of anything else (listing the
+root, browsing a folder by id, counting entries), call the Drive v3 API
+directly: see `references/raw-api-access.md` for the working recipe (token
+path discovery via `auth-status`, egress proxy + CA, pagination, pitfalls).
+Any write still goes through `drive.py` with user confirmation.
 
 ## Commands
 
