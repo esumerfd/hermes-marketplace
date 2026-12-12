@@ -1,7 +1,7 @@
 {
   "schema": 2,
   "name": "drive-skill",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Google Drive artifact store — zone-scoped file operations",
   "requires": {
     "skills": [],
