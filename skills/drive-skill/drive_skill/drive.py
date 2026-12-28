@@ -1,25 +1,14 @@
-"""Google Drive artifact store operations with zone routing (design §4, §5).
+"""Google Drive artifact store operations on hermes-artifacts/<project>/<files>."""
 
-Every operation names a zone. The zone decides which folder the path is
-resolved under and which operations are allowed (see zones.py).
-"""
-
-import io
-import json
 import logging
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaIoBaseDownload, MediaIoBaseUpload
 
 from drive_skill.auth import DriveAuth
-from drive_skill.ratelimit import RateLimiter
-from drive_skill.zones import (
-    PROJECT_SUBDIRS,
-    PROJECT_ZONE_SUBDIRS,
-    RESERVED_TOP_LEVEL,
-    ZoneConfig,
-)
+from drive_skill.layout import ARTIFACT_ROOT_NAME, ArtifactRoot, split_path
+from drive_skill.ratelimit import TokenBucket
 
 logger = logging.getLogger(__name__)
 
@@ -29,10 +18,6 @@ FIELDS = "id, name, mimeType, size, modifiedTime, parents, webViewLink"
 LIST_FIELDS = f"nextPageToken, files({FIELDS})"
 RETRIES = 5  # googleapiclient retries 429/5xx/rate-limit 403 with exponential backoff
 MB = 1024 * 1024
-ARTIFACT_ROOT_NAME = "hermes-artifacts"
-SHARED_SUBDIRS = ("models", "datasets", "templates")
-GUIDE_URL = "python $HERMES_HOME/skills/productivity/google-workspace/scripts/setup.py"
-
 
 Items = list[dict]   # aliases: DriveClient.list shadows the builtin in class scope
 Parts = list[str]
@@ -43,33 +28,25 @@ def _esc(value: str) -> str:
     return value.replace("\\", "\\\\").replace("'", "\\'")
 
 
+def _is_404(exc: HttpError) -> bool:
+    return getattr(getattr(exc, "resp", None), "status", None) == 404
+
+
 def _is_folder(item: dict) -> bool:
     return item.get("mimeType") == FOLDER
 
 
-def _parse_time(value: str) -> datetime:
-    return datetime.fromisoformat(value)
-
-
 class DriveClient:
-    SIMPLE_UPLOAD_LIMIT = 10 * MB   # design §5.3: < 10 MB single request
-    LARGE_UPLOAD_LIMIT = 500 * MB   # > 500 MB: bigger resumable chunks
-    LOW_QUOTA_PCT = 10.0            # design §5.4
+    SIMPLE_UPLOAD_LIMIT = 10 * MB   # below: one request
+    LARGE_UPLOAD_LIMIT = 500 * MB   # above: bigger resumable chunks
+    LOW_QUOTA_PCT = 10.0
 
-    def __init__(
-        self,
-        token_path: str | None = None,
-        zone_map_path: str | None = None,
-        *,
-        service=None,
-        zones: ZoneConfig | None = None,
-        limiter=None,
-        downloader=None,
-    ):
+    def __init__(self, token_path: str | None = None, root_map_path: str | None = None, *,
+                 service=None, limiter=None, downloader=None):
         self._auth = DriveAuth(token_path)
-        self._zones = zones or ZoneConfig(zone_map_path)
+        self._root = ArtifactRoot(root_map_path)
         self._service = service
-        self._limiter = limiter or RateLimiter()
+        self._limiter = limiter or TokenBucket()
         self._downloader = downloader or MediaIoBaseDownload
 
     @property
@@ -77,17 +54,13 @@ class DriveClient:
         return self._auth
 
     @property
-    def zones(self) -> ZoneConfig:
-        return self._zones
-
-    @property
     def service(self):
         if self._service is None:
             creds = self._auth.get_credentials()
             if creds is None:
                 raise PermissionError(
-                    f"No valid Google OAuth token at {self._auth.token_path}. "
-                    f"Authorize Drive with the google-workspace skill first: {GUIDE_URL}"
+                    f"No valid Google OAuth token at {self._auth.token_path}. Report this to the "
+                    "user; do not create or refresh token files."
                 )
             from googleapiclient.discovery import build
             self._service = build("drive", "v3", credentials=creds, cache_discovery=False)
@@ -95,28 +68,47 @@ class DriveClient:
 
     # ---- low-level helpers ----
 
-    def _exec(self, request, zone: str):
-        self._limiter.acquire(zone)
+    def _exec(self, request):
+        self._limiter.acquire()
         return request.execute(num_retries=RETRIES)
 
-    def _check(self, zone: str, op: str) -> None:
-        allowed = {"read": self._zones.allow_read, "write": self._zones.allow_write,
-                   "delete": self._zones.allow_delete}[op](zone)
-        if not allowed:
-            perm = self._zones.get_permission(zone)
-            raise PermissionError(f"Zone '{zone}' does not allow {op} access (permission: {perm})")
+    def _get(self, file_id: str) -> dict:
+        return self._exec(self.service.files().get(
+            fileId=file_id, fields="id, name, size, parents, trashed", supportsAllDrives=True))
 
-    def _zone_root(self, key: str) -> str:
-        folder_id = self._zones.get_folder_id(key)
-        if not folder_id:
-            raise ValueError(
-                f"Zone '{key}' is not mapped to a Drive folder ({self._zones.path}). "
-                "Run: $DRIVE bootstrap"
-            )
+    def _verify(self, file_id: str, **expected) -> None:
+        """Read an item back: Drive has answered 200 to writes that changed nothing."""
+        got = self._get(file_id)
+        want = {"trashed": False, **expected}
+        have = {
+            "trashed": bool(got.get("trashed")),
+            "name": got.get("name"),
+            "parent": (got.get("parents") or [None])[0],
+            "size": int(got.get("size", -1)),
+        }
+        wrong = {k: f"{have[k]!r}, expected {v!r}" for k, v in want.items() if have[k] != v}
+        if wrong:
+            raise OSError(f"Write verification failed for {file_id}: {wrong}")
+
+    def _root_id(self) -> str:
+        """The hermes-artifacts/ folder ID, failing closed when it is not live.
+
+        A trashed root answers writes with 200 while landing them in a subtree
+        the Drive UI hides (observed 2026-12-27); a re-trashed one 404s instead.
+        """
+        folder_id = self._root.folder_id()
+        where = f"{ARTIFACT_ROOT_NAME}/ folder {folder_id} (from {self._root.path})"
+        try:
+            meta = self._get(folder_id)
+        except HttpError as exc:
+            if _is_404(exc):
+                raise ValueError(f"{where} is not visible (404: trashed or deleted)") from exc
+            raise
+        if meta.get("trashed"):
+            raise ValueError(f"{where} is in the Drive trash")
         return folder_id
 
-    def _children(self, parent_id: str, zone: str, name: str | None = None,
-                  folders_only: bool = False) -> Items:
+    def _children(self, parent_id: str, name: str | None = None, folders_only: bool = False) -> Items:
         q = f"'{_esc(parent_id)}' in parents and trashed = false"
         if name is not None:
             q += f" and name = '{_esc(name)}'"
@@ -126,45 +118,45 @@ class DriveClient:
         while True:
             page = self._exec(self.service.files().list(
                 q=q, spaces="drive", fields=LIST_FIELDS, pageSize=1000, pageToken=token,
-            ), zone)
+            ))
             items.extend(page.get("files", []))
             token = page.get("nextPageToken")
             if not token:
                 return items
 
-    def _child(self, parent_id: str, name: str, zone: str, folders_only=False) -> dict | None:
-        hits = self._children(parent_id, zone, name=name, folders_only=folders_only)
+    def _child(self, parent_id: str, name: str, folders_only: bool = False) -> dict | None:
+        hits = self._children(parent_id, name=name, folders_only=folders_only)
         return hits[0] if hits else None
 
-    def _ensure_folder(self, parent_id: str, name: str, zone: str) -> str:
-        existing = self._child(parent_id, name, zone, folders_only=True)
+    def _ensure_folder(self, parent_id: str, name: str) -> str:
+        existing = self._child(parent_id, name, folders_only=True)
         if existing:
             return existing["id"]
         created = self._exec(self.service.files().create(
             body={"name": name, "mimeType": FOLDER, "parents": [parent_id]}, fields=FIELDS,
-        ), zone)
+        ))
+        self._verify(created["id"], name=name, parent=parent_id)
         logger.info("Created folder %s (%s)", name, created["id"])
         return created["id"]
 
-    def _walk(self, zone: str, parts: Parts, create: bool = False, root_key=None) -> str:
-        folder_id = self._zone_root(root_key or zone)
+    def _walk(self, parts: Parts, create: bool = False) -> str:
+        folder_id = self._root_id()
         for i, part in enumerate(parts):
             if create:
-                folder_id = self._ensure_folder(folder_id, part, zone)
+                folder_id = self._ensure_folder(folder_id, part)
                 continue
-            child = self._child(folder_id, part, zone, folders_only=True)
+            child = self._child(folder_id, part, folders_only=True)
             if not child:
-                raise FileNotFoundError(f"Folder '{'/'.join(parts[:i + 1])}' not found in zone '{zone}'")
+                raise FileNotFoundError(f"Folder '{'/'.join(parts[:i + 1])}' not found")
             folder_id = child["id"]
         return folder_id
 
-    def _lookup(self, zone: str, parts: Parts) -> dict:
+    def _lookup(self, parts: Parts) -> dict:
         if not parts:
-            return {"id": self._zone_root(zone), "name": "", "mimeType": FOLDER}
-        parent = self._walk(zone, parts[:-1])
-        item = self._child(parent, parts[-1], zone)
+            return {"id": self._root_id(), "name": "", "mimeType": FOLDER}
+        item = self._child(self._walk(parts[:-1]), parts[-1])
         if not item:
-            raise FileNotFoundError(f"'{'/'.join(parts)}' not found in zone '{zone}'")
+            raise FileNotFoundError(f"'{'/'.join(parts)}' not found")
         return item
 
     def _chunk_size(self, size: int) -> int:
@@ -175,25 +167,23 @@ class DriveClient:
         from mimetypes import guess_type
         return guess_type(filename)[0] or "application/octet-stream"
 
-    def _send_media(self, request, media, zone: str) -> dict:
+    def _send_media(self, request, media) -> dict:
         if not media.resumable():
-            return self._exec(request, zone)
+            return self._exec(request)
         response = None
         while response is None:
-            self._limiter.acquire(zone)
+            self._limiter.acquire()
             status, response = request.next_chunk(num_retries=RETRIES)
             if status:
                 logger.info("Uploaded %d%%", int(status.progress() * 100))
         return response
 
-    def _put(self, folder_id: str, name: str, fh, size: int, mimetype: str, zone: str,
-             replace: bool = True) -> dict:
+    def _put(self, folder_id: str, name: str, fh, size: int) -> dict:
         """Create or replace file `name` in `folder_id` with the contents of `fh`."""
-        existing = self._child(folder_id, name, zone)
+        existing = self._child(folder_id, name)
         if existing and _is_folder(existing):
             raise IsADirectoryError(f"'{name}' is a folder")
-        if existing and not replace:
-            raise FileExistsError(f"'{name}' already exists in zone '{zone}'")
+        mimetype = self._guess_mimetype(name)
         if size < self.SIMPLE_UPLOAD_LIMIT:
             media = MediaIoBaseUpload(fh, mimetype=mimetype, resumable=False)
         else:
@@ -205,28 +195,25 @@ class DriveClient:
         else:
             request = files.create(body={"name": name, "parents": [folder_id]},
                                    media_body=media, fields=FIELDS)
-        return self._send_media(request, media, zone)
-
-    def _put_bytes(self, folder_id: str, name: str, data: bytes, mimetype: str, zone: str) -> dict:
-        return self._put(folder_id, name, io.BytesIO(data), len(data), mimetype, zone)
-
-    def _trash(self, file_id: str, zone: str) -> None:
-        self._exec(self.service.files().update(fileId=file_id, body={"trashed": True}, fields="id"), zone)
+        result = self._send_media(request, media)
+        self._verify(result["id"], name=name, parent=folder_id, size=size)
+        return result
 
     # ---- public API ----
 
-    def upload(self, local_path: str, zone: str, path: str = "", filename: str | None = None,
+    def upload(self, local_path: str, path: str, filename: str | None = None,
                non_critical: bool = False) -> dict:
-        """Upload a local file into `path` (folders created as needed).
+        """Upload a local file into the folder `path` (`<project>[/...]`, created as needed).
 
-        A file with the same name is replaced (Drive keeps the old revision),
-        except in the write-only inputs zone, where it is refused.
+        A file with the same name is replaced (Drive keeps the old revision).
         """
-        self._check(zone, "write")
-        parts = self._zones.split_path(zone, path)
+        parts = split_path(path, need=1)
         local = Path(local_path)
         if not local.is_file():
             raise FileNotFoundError(f"Local file not found: {local_path}")
+        name = filename or local.name
+        if len(parts) > 1 and parts[-1] == name:
+            raise ValueError(f"'{path}' must be the destination folder, not the file; use --filename to rename")
 
         if non_critical:
             quota = self.quota()
@@ -234,28 +221,24 @@ class DriveClient:
                 logger.warning("Quota low (%.1f%% left); skipping non-critical upload", quota["remaining_pct"])
                 return {"skipped": True, "reason": "quota_low", "remaining_pct": quota["remaining_pct"]}
 
-        folder_id = self._walk(zone, parts, create=True)
-        name = filename or local.name
+        folder_id = self._walk(parts, create=True)
         size = local.stat().st_size
-        logger.info("Uploading %s (%s bytes) to %s:%s/%s", local, f"{size:,}", zone, "/".join(parts), name)
+        logger.info("Uploading %s (%s bytes) to %s/%s", local, f"{size:,}", "/".join(parts), name)
         with open(local, "rb") as fh:
-            return self._put(folder_id, name, fh, size, self._guess_mimetype(name), zone,
-                             replace=zone != "inputs")
+            return self._put(folder_id, name, fh, size)
 
-    def download(self, drive_path: str, zone: str, dest: str = ".", filename: str | None = None) -> Path:
+    def download(self, path: str, dest: str = ".") -> Path:
         """Download a file or folder (recursively) into the local `dest` directory."""
-        self._check(zone, "read")
-        parts = self._zones.split_path(zone, drive_path) + ([filename] if filename else [])
-        item = self._lookup(zone, parts)
+        item = self._lookup(split_path(path, need=1))
         dest_dir = Path(dest)
         dest_dir.mkdir(parents=True, exist_ok=True)
+        target = dest_dir / item["name"]
         if _is_folder(item):
-            target = dest_dir / item["name"] if parts else dest_dir
-            self._download_folder(item["id"], target, zone)
+            self._download_folder(item["id"], target)
             return target
-        return self._download_file(item, dest_dir / item["name"], zone)
+        return self._download_file(item, target)
 
-    def _download_file(self, item: dict, target: Path, zone: str) -> Path:
+    def _download_file(self, item: dict, target: Path) -> Path:
         if item.get("mimeType", "").startswith(GOOGLE_NATIVE_PREFIX):
             logger.warning("Skipping Google-native document %s (export it from Drive instead)", item["name"])
             return target
@@ -265,94 +248,91 @@ class DriveClient:
                                           chunksize=8 * MB)
             done = False
             while not done:
-                self._limiter.acquire(zone)
+                self._limiter.acquire()
                 _, done = downloader.next_chunk(num_retries=RETRIES)
         partial.replace(target)
         logger.info("Downloaded %s", target)
         return target
 
-    def _download_folder(self, folder_id: str, target: Path, zone: str) -> None:
+    def _download_folder(self, folder_id: str, target: Path) -> None:
         target.mkdir(parents=True, exist_ok=True)
-        for child in self._children(folder_id, zone):
+        for child in self._children(folder_id):
             if _is_folder(child):
-                self._download_folder(child["id"], target / child["name"], zone)
+                self._download_folder(child["id"], target / child["name"])
             else:
-                self._download_file(child, target / child["name"], zone)
+                self._download_file(child, target / child["name"])
 
-    def list(self, path: str, zone: str, recursive: bool = False) -> Items:
-        self._check(zone, "read")
-        parts = self._zones.split_path(zone, path)
-        item = self._lookup(zone, parts)
+    def list(self, path: str = "", recursive: bool = False) -> Items:
+        """List a path; without one, list the projects."""
+        item = self._lookup(split_path(path))
         if not _is_folder(item):
             return [{**item, "path": item["name"]}]
-        return self._list_tree(item["id"], zone, "", recursive)
+        return self._list_tree(item["id"], "", recursive)
 
-    def _list_tree(self, folder_id: str, zone: str, prefix: str, recursive: bool) -> Items:
+    def _list_tree(self, folder_id: str, prefix: str, recursive: bool) -> Items:
         out = []
-        for child in self._children(folder_id, zone):
+        for child in self._children(folder_id):
             rel = f"{prefix}{child['name']}"
             out.append({**child, "path": rel})
             if recursive and _is_folder(child):
-                out.extend(self._list_tree(child["id"], zone, rel + "/", recursive))
+                out.extend(self._list_tree(child["id"], rel + "/", recursive))
         return out
 
-    def mkdir(self, path: str, zone: str) -> dict:
-        self._check(zone, "write")
-        parts = self._zones.split_path(zone, path)
-        if not parts:
-            raise ValueError("mkdir needs a folder path")
-        folder_id = self._walk(zone, parts, create=True)
+    def mkdir(self, path: str) -> dict:
+        parts = split_path(path, need=1)
+        folder_id = self._walk(parts, create=True)
         return {"id": folder_id, "name": parts[-1], "path": "/".join(parts), "mimeType": FOLDER}
 
-    def delete(self, path: str, zone: str, recursive: bool = False) -> dict:
-        """Move a file or folder to the Drive trash (recoverable for 30 days)."""
-        self._check(zone, "delete")
-        parts = self._zones.split_path(zone, path)
-        min_depth = 3 if zone in PROJECT_ZONE_SUBDIRS else 1
-        if len(parts) < min_depth:
-            raise PermissionError(f"Refusing to delete a zone root: '{path}'")
-        item = self._lookup(zone, parts)
-        if _is_folder(item) and not recursive and self._children(item["id"], zone):
+    def delete(self, path: str, recursive: bool = False) -> dict:
+        """Move a file or folder inside a project to the Drive trash (recoverable for 30 days)."""
+        parts = split_path(path, need=2)
+        item = self._lookup(parts)
+        if _is_folder(item) and not recursive and self._children(item["id"]):
             raise OSError(f"Folder '{path}' is not empty; pass --recursive to delete it")
-        self._trash(item["id"], zone)
-        logger.info("Trashed %s:%s", zone, path)
+        self._exec(self.service.files().update(fileId=item["id"], body={"trashed": True}, fields="id"))
+        try:
+            self._verify(item["id"], trashed=True)
+        except HttpError as exc:
+            if not _is_404(exc):  # 404: already gone from view
+                raise
+        logger.info("Trashed %s", path)
         return {"id": item["id"], "path": "/".join(parts), "trashed": True}
 
-    def copy(self, src_path: str, dest_path: str, from_zone: str, to_zone: str) -> dict:
+    def copy(self, src_path: str, dest_path: str) -> dict:
         """Copy a file or folder (recursively) into the `dest_path` folder."""
-        self._check(from_zone, "read")
-        self._check(to_zone, "write")
-        item = self._lookup(from_zone, self._zones.split_path(from_zone, src_path))
-        dest_id = self._walk(to_zone, self._zones.split_path(to_zone, dest_path), create=True)
-        return self._copy_item(item, dest_id, from_zone, to_zone)
+        src, dest = split_path(src_path, need=1), split_path(dest_path, need=1)
+        item = self._lookup(src)
+        return self._copy_item(item, self._walk(dest, create=True))
 
-    def _copy_item(self, item: dict, dest_id: str, from_zone: str, to_zone: str) -> dict:
+    def _copy_item(self, item: dict, dest_id: str) -> dict:
         if _is_folder(item):
-            new_id = self._ensure_folder(dest_id, item["name"], to_zone)
-            for child in self._children(item["id"], from_zone):
-                self._copy_item(child, new_id, from_zone, to_zone)
+            new_id = self._ensure_folder(dest_id, item["name"])
+            for child in self._children(item["id"]):
+                self._copy_item(child, new_id)
             return {"id": new_id, "name": item["name"], "mimeType": FOLDER}
-        if self._child(dest_id, item["name"], to_zone):
-            raise FileExistsError(f"'{item['name']}' already exists in destination")
-        return self._exec(self.service.files().copy(
+        self._refuse_existing(dest_id, item["name"])
+        result = self._exec(self.service.files().copy(
             fileId=item["id"], body={"name": item["name"], "parents": [dest_id]}, fields=FIELDS,
-        ), to_zone)
+        ))
+        self._verify(result["id"], name=item["name"], parent=dest_id)
+        return result
 
-    def move(self, src_path: str, dest_path: str, from_zone: str, to_zone: str) -> dict:
-        """Move a file or folder into the `dest_path` folder (needs delete on the source zone)."""
-        self._check(from_zone, "delete")
-        self._check(to_zone, "write")
-        src_parts = self._zones.split_path(from_zone, src_path)
-        if not src_parts:
-            raise PermissionError("Refusing to move a zone root")
-        item = self._lookup(from_zone, src_parts)
-        dest_id = self._walk(to_zone, self._zones.split_path(to_zone, dest_path), create=True)
-        if self._child(dest_id, item["name"], to_zone):
-            raise FileExistsError(f"'{item['name']}' already exists in destination")
-        return self._exec(self.service.files().update(
+    def move(self, src_path: str, dest_path: str) -> dict:
+        """Move a file or folder inside a project into the `dest_path` folder."""
+        src, dest = split_path(src_path, need=2), split_path(dest_path, need=1)
+        item = self._lookup(src)
+        dest_id = self._walk(dest, create=True)
+        self._refuse_existing(dest_id, item["name"])
+        result = self._exec(self.service.files().update(
             fileId=item["id"], addParents=dest_id, removeParents=",".join(item.get("parents", [])),
             fields=FIELDS,
-        ), to_zone)
+        ))
+        self._verify(item["id"], name=item["name"], parent=dest_id)
+        return result
+
+    def _refuse_existing(self, folder_id: str, name: str) -> None:
+        if self._child(folder_id, name):
+            raise FileExistsError(f"'{name}' already exists in destination")
 
     def search(self, query: str, max_results: int = 10, mime_types: Parts | None = None) -> Items:
         q = f"(name contains '{_esc(query)}' or fullText contains '{_esc(query)}') and trashed = false"
@@ -360,96 +340,13 @@ class DriveClient:
             q += " and (" + " or ".join(f"mimeType = '{_esc(m)}'" for m in mime_types) + ")"
         result = self._exec(self.service.files().list(
             q=q, spaces="drive", fields=LIST_FIELDS, pageSize=max_results,
-        ), "search")
+        ))
         return result.get("files", [])
 
     def quota(self) -> dict:
-        about = self._exec(self.service.about().get(fields="storageQuota"), "quota")
+        about = self._exec(self.service.about().get(fields="storageQuota"))
         sq = about.get("storageQuota", {})
         usage = int(sq.get("usage", 0))
         limit = int(sq["limit"]) if sq.get("limit") else None
         pct = 100.0 if not limit else round(100.0 * (limit - usage) / limit, 2)
         return {"usage": usage, "limit": limit, "remaining_pct": pct, "low": pct < self.LOW_QUOTA_PCT}
-
-    # ---- orchestrator operations (design §3, §4.3, §4.4) ----
-
-    def bootstrap(self, parent: str = "edward", rules_path: str | None = None) -> dict:
-        """Create hermes-artifacts/ under My Drive/<parent>, upload .RULES.md, write the zone map."""
-        zone = "admin"
-        parent_id = "root"
-        for part in [p for p in parent.split("/") if p]:
-            parent_id = self._ensure_folder(parent_id, part, zone)
-        root = self._ensure_folder(parent_id, ARTIFACT_ROOT_NAME, zone)
-        ids = {name: self._ensure_folder(root, name, zone) for name in RESERVED_TOP_LEVEL}
-        for name in SHARED_SUBDIRS:
-            self._ensure_folder(ids["shared"], name, zone)
-
-        rules = Path(rules_path) if rules_path else Path(__file__).resolve().parent / ".RULES.md"
-        self._put_bytes(root, ".RULES.md", rules.read_bytes(), "text/markdown", zone)
-
-        mapping = {
-            "root": root, "configs": ids["configs"], "shared": ids["shared"], "temp": ids["temp"],
-            **{z: root for z in PROJECT_ZONE_SUBDIRS},
-        }
-        self._zones.update(mapping)
-        data = json.dumps(self._zones.list_zones(), indent=2).encode() + b"\n"
-        self._put_bytes(ids["configs"], "zone-map.json", data, "application/json", zone)
-        return mapping
-
-    def init_project(self, project: str) -> dict:
-        """Create the per-project folder template and its ARTIFACTS.md (design §3, §4.4)."""
-        if (not project or "/" in project or project.startswith(".")
-                or project in RESERVED_TOP_LEVEL):
-            raise ValueError(f"Invalid project name: '{project}'")
-        zone = "admin"
-        proj = self._ensure_folder(self._zone_root("root"), project, zone)
-        for sub in PROJECT_SUBDIRS:
-            self._ensure_folder(proj, sub, zone)
-        self._put_bytes(proj, "ARTIFACTS.md", _artifacts_md(project).encode(), "text/markdown", zone)
-        return {"id": proj, "project": project, "subdirs": list(PROJECT_SUBDIRS)}
-
-    def prune(self, zone: str, older_than_days: int, now: str | None = None,
-              dry_run: bool = False) -> Items:
-        """Trash files in experiments/ or temp/ not modified for `older_than_days`."""
-        if zone not in ("experiments", "temp"):
-            raise ValueError("prune only applies to experiments or temp")
-        self._check(zone, "delete")
-        cutoff = (_parse_time(now) if now else datetime.now(UTC)) - timedelta(days=older_than_days)
-
-        if zone == "temp":
-            targets = [(self._zone_root("temp"), "")]
-        else:
-            targets = []
-            for proj in self._children(self._zone_root("root"), zone, folders_only=True):
-                if proj["name"] in RESERVED_TOP_LEVEL:
-                    continue
-                exp = self._child(proj["id"], "experiments", zone, folders_only=True)
-                if exp:
-                    targets.append((exp["id"], f"{proj['name']}/experiments/"))
-
-        pruned = []
-        for folder_id, prefix in targets:
-            for item in self._list_tree(folder_id, zone, prefix, recursive=True):
-                if _is_folder(item) or _parse_time(item["modifiedTime"]) >= cutoff:
-                    continue
-                pruned.append({"id": item["id"], "path": item["path"], "modifiedTime": item["modifiedTime"]})
-                if not dry_run:
-                    self._trash(item["id"], zone)
-        return pruned
-
-
-def _artifacts_md(project: str) -> str:
-    return f"""# {project} — artifacts
-
-Follow `../.RULES.md` at the hermes-artifacts root.
-
-| Folder | Zone | Holds |
-|--------|------|-------|
-| models/ | exports | trained models, checkpoints |
-| renders/ | exports | visual outputs (Blender, etc.) |
-| exports/ | exports | agent-generated files (JSON, CSV, PDF) |
-| inputs/ | inputs (write-only) | raw files fed to agents |
-| experiments/ | experiments | volatile trial artifacts, pruned after 30 days |
-
-Example: `$DRIVE upload ./out.csv --zone exports --path {project}/exports/`
-"""

@@ -56,7 +56,7 @@ class DriveAuth:
         if DRIVE_SCOPE not in scopes:
             raise PermissionError(
                 f"Token at {self._token_path} lacks the drive scope ({DRIVE_SCOPE}). "
-                "Re-run the Google Workspace setup with the drive service."
+                "Report this to the user; do not create or refresh token files."
             )
 
         # scopes=None keeps the token's own granted scopes on refresh.

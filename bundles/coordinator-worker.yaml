@@ -8,8 +8,8 @@
 # token per request (one credential, one proxy rule — rendered in
 # eds-machines products/egress-proxy). No T2 secrets: Drive is HTTP.
 #
-# Workspace-prefix enforcement is skill-layer only (design §7 invariant 8):
-# drive-skill zone rules + the workspace .RULES.md — the launcher never
+# Path enforcement is skill-layer only (design §7 invariant 8): drive-skill
+# keeps writes inside hermes-artifacts/<project>/ — the launcher never
 # enforces paths.
 #
 # Launch:  hermes-skill run --bundle coordinator-worker --prompt "<task>"
@@ -19,7 +19,7 @@
 #   "session": { "bundle": "coordinator-worker" }
 roots:
   - name: drive-skill
-    version: ">=0.2.0"
+    version: ">=0.3.0"
 defaults:
   resolution:
     trust-min-level: trusted

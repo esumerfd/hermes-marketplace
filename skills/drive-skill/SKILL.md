@@ -1,7 +1,7 @@
 ---
 name: drive
-description: "Google Drive artifact store: upload, download, list, mkdir, delete, copy, move and search heavy artifacts (models, datasets, renders) in zone-scoped hermes-artifacts/ folders."
-version: 0.2.2
+description: "Google Drive artifact store: upload, download, list, mkdir, delete, copy, move and search every non-source file you generate, in hermes-artifacts/<project>/."
+version: 0.3.0
 author: esumerfd
 license: MIT
 platforms: [linux, macos]
@@ -16,144 +16,96 @@ metadata:
 
 # Drive: Google Drive Artifact Store
 
-Pushes and pulls large or binary artifacts (model weights, datasets, renders,
-PDFs, experiment outputs) to `My Drive/edward/hermes-artifacts/`.
-Source code, plans, configs and anything human-readable under ~1 MB belong in
-Git, not here.
+## What goes where
 
-**Before writing anything, read `drive_skill/.RULES.md` in this skill.** The
-same file is at the root of `hermes-artifacts/` on Drive.
+- **Source files go to Git.** Large source files go in the same repository
+  through Git LFS.
+- **All other files go to Drive**, whatever their size or format, in
+  `hermes-artifacts/<project>/<files>` (under `My Drive/edward/`).
+- No subdirectories are specified at this layer. A project may define its own.
+
+Local files are staging: upload before reporting the work done. Never write
+through the local Drive for Desktop mount. Nothing is cleaned up automatically.
 
 ```bash
-# hermes-skill-cli installs this skill at a deterministic location:
-#   $HERMES_HOME/skills/marketplace/drive-skill   (see AGENTS.md at the
-#   marketplace root; never edit the installed copy in place).
-# FRAGILE: the marketplace/drive-skill subpath is hardcoded. If the installer's
-# category or the skill name changes, or the skill is installed elsewhere,
-# update DRIVE_SKILL below — nothing else in this file names a location.
+# hermes-skill-cli installs this skill at a deterministic location. Never edit
+# the installed copy: change it in the hermes-marketplace repo and reinstall.
 DRIVE_SKILL="${HERMES_HOME:-$HOME/.hermes}/skills/marketplace/drive-skill"
 DRIVE="python $DRIVE_SKILL/scripts/drive.py"
 ```
 
-Every command prints JSON on stdout. Exit codes: 0 ok, 1 error, 2 not found,
-13 permission denied, 17 already exists, 64 bad usage.
+Every command prints JSON on stdout. Exit codes: 0 ok, 1 error, 2 not found or
+bad arguments, 13 permission denied, 17 already exists, 64 bad value.
 
-## Setup check
-
-```bash
-$DRIVE auth-status    # must report "authenticated": true
-$DRIVE list-zones     # every zone needs a folder_id
-```
-
-- **Not authenticated:** load the `google-workspace` skill and complete its
-  OAuth setup with the `drive` service. This skill reuses the token reported
-  by `auth-status` (`token_path` field — not always the documented default
-  `$HERMES_HOME/google_token.json`); it has no login of its own.
-- **Zones unmapped:** ask the user (the orchestrator) to run `$DRIVE bootstrap`.
-  Agents must not run `bootstrap`, `init-zone` or `init-project` themselves.
-
-## Zones
-
-Every command except `search` and `quota` needs `--zone`. The zone decides
-what the path is relative to and what is allowed.
-
-| Zone | Access | Path form |
-|------|--------|-----------|
-| `exports` | read, write, delete | `<project>/{exports,models,renders}/...` |
-| `experiments` | read, write, delete (pruned after 30 days) | `<project>/experiments/...` |
-| `inputs` | write only: no list, read, delete or overwrite | `<project>/inputs/...` |
-| `shared` | read only | `models/...`, `datasets/...`, `templates/...` (a leading `shared/` is fine) |
-| `temp` | read, write, delete (auto-cleaned) | anything (a leading `temp/` is fine) |
-
-`configs/` is not reachable by agents. Paths that leave their zone (for example
-`--zone exports` with `wk-a/inputs/...`, or `..`) fail with exit code 13.
-
-## Browsing Drive outside the zones
-
-`drive.py` is zone-scoped — it cannot list the My Drive root or folders outside
-`hermes-artifacts/`. For read-only inspection of anything else (listing the
-root, browsing a folder by id, counting entries), call the Drive v3 API
-directly: see `references/raw-api-access.md` for the working recipe (token
-path discovery via `auth-status`, egress proxy + CA, pagination, pitfalls).
-Any write still goes through `drive.py` with user confirmation.
+If `$DRIVE auth-status` does not report `"authenticated": true`, report that to
+the user. Do not run an OAuth flow, and do not create or refresh token files.
 
 ## Commands
 
+Paths start at the project. Run `$DRIVE list` first and reuse a matching
+project; a new project folder is created by the first upload.
+
 ```bash
-# Upload: folders on the path are created; a same-name file is replaced (Drive keeps the old revision)
-$DRIVE upload ./collected_data.csv --zone exports --path wk-mac-studio/exports/
-$DRIVE upload ./frame-0420.png --zone exports --path wk-arch-visual/renders/2026-11/
-$DRIVE upload ./scratch.bin --zone temp --non-critical   # skipped when quota < 10%
+$DRIVE list                                   # the projects
+$DRIVE list wk-graphify --recursive           # each entry has a relative "path"
 
-# Download a file, or a folder recursively
-$DRIVE download shared/models/llama-3-8b/ --zone shared --dest /tmp/model/
-$DRIVE download wk-a/exports/report.pdf --zone exports --dest .
+# Upload: the second argument is the destination FOLDER. A same-name file is
+# replaced (Drive keeps the old revision).
+$DRIVE upload ./report.md wk-graphify
+$DRIVE upload ./out.csv wk-graphify --filename results.csv
+$DRIVE upload ./scratch.bin wk-graphify --non-critical   # skipped when quota < 10%
 
-# List (add --recursive for the whole tree; each entry has a relative "path")
-$DRIVE list wk-graphify/experiments/ --zone experiments --recursive
+$DRIVE download wk-graphify/report.md --dest .           # or a folder, recursively
+$DRIVE mkdir wk-graphify/run-7
 
-# Create folders
-$DRIVE mkdir wk-b/experiments/run-7 --zone experiments
+# Copy or move into a destination folder; refuses to overwrite
+$DRIVE copy wk-graphify/model.pt wk-models
+$DRIVE move wk-graphify/draft.csv wk-models
 
 # Delete: moves to the Drive trash; a non-empty folder needs --recursive
-$DRIVE delete wk-graphify/experiments/run-2026-10/model.pt --zone experiments
-
-# Copy or move into a destination folder, across zones
-$DRIVE copy wk-a/experiments/run-3/model.pt wk-b/models/ --from-zone experiments --to-zone exports
-$DRIVE move draft.csv wk-a/exports/ --from-zone temp --to-zone exports
+$DRIVE delete wk-graphify/run-7 --recursive
 
 # Search all of Drive by name or content
 $DRIVE search "quarterly report" --max 10 --mime application/pdf
 
-# Quota: check before large writes; skip non-critical writes when low is true
-$DRIVE quota
-eval "$($DRIVE quota --env)"   # sets DRIVE_QUOTA_REMAINING
+$DRIVE quota                                  # check before large writes
+eval "$($DRIVE quota --env)"                  # sets DRIVE_QUOTA_REMAINING
 ```
+
+Every write is read back (name, parent, size) and fails with exit code 1 if it
+did not land. Files at the root, `..`, and deleting or moving a whole project
+are refused with exit code 13.
 
 Uploads under 10 MB go in one request. Larger files use resumable uploads in
-8 MB chunks (32 MB above 500 MB). Requests are limited to 20 per second per
-zone and retried with exponential backoff on rate-limit and server errors.
+8 MB chunks (32 MB above 500 MB). Requests are limited to 20 per second and
+retried with exponential backoff on rate-limit and server errors.
 
-## Orchestrator commands (human or coordinator only)
+## Outside hermes-artifacts/
 
-```bash
-$DRIVE bootstrap --parent edward        # create hermes-artifacts/ tree, upload .RULES.md, write the zone map
-$DRIVE init-project wk-graphify         # create {models,renders,exports,inputs,experiments}/ + ARTIFACTS.md
-$DRIVE prune --zone experiments --older-than 30 --dry-run
-$DRIVE prune --zone temp --older-than 7
-$DRIVE init-zone shared <folder-id>     # manual override
-```
-
-The zone map lives at `$HERMES_HOME/drive-zone-map.json` (override with
-`DRIVE_ZONE_MAP` or `-Z`). `bootstrap` also uploads a copy to
-`hermes-artifacts/configs/zone-map.json`.
+Other folders, such as the `wk-*` projects under `edward/Personal/work/`, are
+out of reach of `drive.py`. Use `scripts/drive_raw.py`
+(list/search/mkdir/upload/download/trash) and read
+`references/raw-api-access.md` first. Writing there needs explicit user
+direction, and has none of `drive.py`'s guards.
 
 ## MCP server (coordinator proxy)
 
-`scripts/drive_mcp.py` serves the agent commands as MCP tools (`drive_upload`,
-`drive_download`, `drive_list`, `drive_mkdir`, `drive_delete`, `drive_copy`,
-`drive_move`, `drive_search`, `drive_quota`). Remote nodes reach Drive through
-the coordinator instead of holding OAuth credentials.
+`scripts/drive_mcp.py` serves the same commands as MCP tools (`drive_upload`,
+`drive_list`, ...). Remote nodes reach Drive through the coordinator instead of
+holding OAuth credentials.
 
 ```yaml
 # ~/.hermes/config.yaml
 mcp_servers:
   drive:
     command: python
-    # Path is the install location inside the container (/opt/data = $HERMES_HOME);
-    # see the DRIVE_SKILL note above for the matching host-side path.
+    # /opt/data = $HERMES_HOME inside the container
     args: ["/opt/data/skills/marketplace/drive-skill/scripts/drive_mcp.py"]
 ```
-
-## Recording artifacts in Git
-
-Record where a Drive artifact lives in Git (for example in `MEMORY.md`) so
-the repository stays light:
-`Model trained 2026-11-29: hermes-artifacts/wk-models/models/finetuned-v1.pt`.
 
 ## Environment
 
 | Variable | Default |
 |----------|---------|
 | `DRIVE_TOKEN_PATH` | `$HERMES_HOME/google_token.json` |
-| `DRIVE_ZONE_MAP` | `$HERMES_HOME/drive-zone-map.json` |
+| `DRIVE_ZONE_MAP` | `$HERMES_HOME/drive-zone-map.json` (historical name; only its `root` key, the `hermes-artifacts/` folder ID, is used) |

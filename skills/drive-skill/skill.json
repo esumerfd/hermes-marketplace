@@ -1,8 +1,8 @@
 {
   "schema": 2,
   "name": "drive-skill",
-  "version": "0.2.2",
-  "description": "Google Drive artifact store — zone-scoped file operations",
+  "version": "0.3.0",
+  "description": "Google Drive artifact store — hermes-artifacts/<project>/<files>",
   "requires": {
     "skills": [],
     "mcp-servers": [],
