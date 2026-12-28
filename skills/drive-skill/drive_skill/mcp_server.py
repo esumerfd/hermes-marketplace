@@ -4,9 +4,6 @@ Runs on eds-studio, where the Drive credential lives. The coordinator
 registers it as an MCP server; remote nodes reach Drive through the
 coordinator instead of holding OAuth credentials themselves.
 
-Only agent operations are exposed. bootstrap / init-project / init-zone stay
-CLI-only for the orchestrator.
-
     python -m drive_skill.mcp_server
 """
 
@@ -40,41 +37,40 @@ def build_server(client: DriveClient | None = None) -> MCPServer:
     server = MCPServer("drive")
 
     @_tool(server)
-    def drive_upload(local_path: str, zone: str, path: str = "", filename: str | None = None,
+    def drive_upload(local_path: str, path: str, filename: str | None = None,
                      non_critical: bool = False) -> dict:
-        """Upload a local file into a zone folder (created if missing)."""
-        return c.upload(local_path=local_path, zone=zone, path=path, filename=filename,
-                        non_critical=non_critical)
+        """Upload a local file into the folder <project>[/...] (created if missing)."""
+        return c.upload(local_path=local_path, path=path, filename=filename, non_critical=non_critical)
 
     @_tool(server)
-    def drive_download(drive_path: str, zone: str, dest: str = ".") -> dict:
-        """Download a file or folder from a zone into a local directory."""
-        return {"downloaded": str(c.download(drive_path=drive_path, zone=zone, dest=dest))}
+    def drive_download(path: str, dest: str = ".") -> dict:
+        """Download a file or folder into a local directory."""
+        return {"downloaded": str(c.download(path=path, dest=dest))}
 
     @_tool(server)
-    def drive_list(path: str, zone: str, recursive: bool = False) -> list[dict]:
-        """List a zone path."""
-        return c.list(path=path, zone=zone, recursive=recursive)
+    def drive_list(path: str = "", recursive: bool = False) -> list[dict]:
+        """List a path; without one, list the projects."""
+        return c.list(path=path, recursive=recursive)
 
     @_tool(server)
-    def drive_mkdir(path: str, zone: str) -> dict:
-        """Create a folder (and parents) in a zone."""
-        return c.mkdir(path=path, zone=zone)
+    def drive_mkdir(path: str) -> dict:
+        """Create a folder (and parents)."""
+        return c.mkdir(path=path)
 
     @_tool(server)
-    def drive_delete(path: str, zone: str, recursive: bool = False) -> dict:
-        """Move a file or folder to the Drive trash."""
-        return c.delete(path=path, zone=zone, recursive=recursive)
+    def drive_delete(path: str, recursive: bool = False) -> dict:
+        """Move a file or folder inside a project to the Drive trash."""
+        return c.delete(path=path, recursive=recursive)
 
     @_tool(server)
-    def drive_copy(src_path: str, dest_path: str, from_zone: str, to_zone: str) -> dict:
-        """Copy a file or folder into a destination folder, possibly across zones."""
-        return c.copy(src_path=src_path, dest_path=dest_path, from_zone=from_zone, to_zone=to_zone)
+    def drive_copy(src_path: str, dest_path: str) -> dict:
+        """Copy a file or folder into a destination folder."""
+        return c.copy(src_path=src_path, dest_path=dest_path)
 
     @_tool(server)
-    def drive_move(src_path: str, dest_path: str, from_zone: str, to_zone: str) -> dict:
-        """Move a file or folder into a destination folder, possibly across zones."""
-        return c.move(src_path=src_path, dest_path=dest_path, from_zone=from_zone, to_zone=to_zone)
+    def drive_move(src_path: str, dest_path: str) -> dict:
+        """Move a file or folder inside a project into a destination folder."""
+        return c.move(src_path=src_path, dest_path=dest_path)
 
     @_tool(server)
     def drive_search(query: str, max_results: int = 10, mime_types: list[str] | None = None) -> list[dict]:

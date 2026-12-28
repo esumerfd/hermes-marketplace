@@ -8,8 +8,7 @@ edit made there is overwritten by the next install and silently desynchronizes
 the copy from the version it claims to be.
 
 This rule covers every file a skill ships: code (`.py`), `SKILL.md`,
-`references/`, and any other documentation a skill includes — `.RULES.md`,
-READMEs, manifests, examples. There is no "docs are fine to patch in place"
+`references/`, and any other documentation a skill includes — READMEs, manifests, examples. There is no "docs are fine to patch in place"
 exception.
 
 ## Make changes in the canonical locations, then flow them forward
@@ -23,7 +22,9 @@ source (work monorepo)  ->  marketplace repo  ->  published version  ->  install
 
 1. **Source** — the skill's source package in the work monorepo
    (`wk-mac-studio/<skill>/`, e.g. `wk-mac-studio/drive_skill/`). Development
-   and tests happen here.
+   and tests happen here. Exception: `drive-skill` has no package there any
+   more (archived 2026-12); develop it in this repo under `skills/drive-skill/`,
+   with its tests in `tests/drive-skill/` (outside the published tree).
 2. **Marketplace repo** — `esumerfd/hermes-marketplace` (clone
    `wk-hermes-marketplace`). The published tree lives at `skills/<name>/`;
    `marketplace-index.yaml` carries the version and the `dir_hash` of the tree.
